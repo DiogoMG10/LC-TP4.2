@@ -505,5 +505,524 @@ def _(And, Bool, EqualsOrIff, Int, Not, S, Solver, cria_sistema, mo, racional, r
     return consultas_r1, resultados_r1, testar_fots
 
 
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Alínea 3 — verificação limitada.
+    mo.md(r"""
+    ## 3. Verificação por BMC (R2)
+
+    Para cada profundidade $k=0,\ldots,K$, procuramos um modelo de
+
+    $$
+    \mathsf I(\mathsf X_0)\land
+    \bigwedge_{j=0}^{k-1}\mathsf T(\mathsf X_j,\mathsf X_{j+1})
+    \land\neg\varphi_\delta(\mathsf X_k).
+    $$
+
+    A propriedade é $\varphi_\delta=(s_1\land s_2)
+    \Rightarrow(-\delta\le e_1-e_2\le\delta)$.
+
+    A resolução é incremental: mantemos as restrições do prefixo e,
+    com `push` e `pop`, verificamos apenas a negação da propriedade no
+    novo estado. O primeiro SAT tem comprimento mínimo, pois todas as
+    profundidades anteriores foram verificadas como UNSAT.
+    Após UNSAT, conservamos a propriedade provada nesse prefixo.
+    UNSAT até $K$ exclui violações apenas nesse horizonte.
+    UNKNOWN interrompe a procura sem estabelecer segurança nem minimalidade.
+
+    O tempo absoluto é reconstruído por $T_0=0$ e
+    $T_j=T_{j-1}+\tau_j$. Os relógios locais são $c_{i,j}=T_j+e_{i,j}$.
+    """)
+    return
+
+
+@app.cell
+def _(And, Fraction, Implies, LE, Minus, Not, Solver, racional):
+    # [LLM] Propriedade parametrizada e BMC incremental.
+    from pysmt.exceptions import SolverReturnedUnknownResultError
+
+    def seguranca(delta):
+        limite = racional(delta)
+
+        def prop(U):
+            diferenca = Minus(U["e1"], U["e2"])
+            return Implies(And(U["s1"], U["s2"]),
+                           And(LE(diferenca, limite),
+                               LE(Minus(racional(0), limite), diferenca)))
+
+        return prop
+
+    def extrair_traco(S, modelo, k):
+        traco = []
+        T = Fraction(0)
+        for j in range(k + 1):
+            linha = {v: modelo.get_value(simbolo).constant_value()
+                     for v, simbolo in S["estado"](j).items()}
+            T += linha["tau"]
+            linha.update(T=T, c1=T + linha["e1"], c2=T + linha["e2"])
+            traco.append(linha)
+        return traco
+
+    def bmc(S, prop, K):
+        """Primeiro (k, traço) com violação, ou None se UNSAT até K.
+
+        UNKNOWN propaga a exceção do pySMT; não equivale a None.
+        """
+        if not (type(K) is int and K >= 0):
+            raise ValueError("A profundidade deve ser um inteiro não negativo.")
+        with Solver(name="z3", solver_options={"random_seed": 0}) as solver:
+            solver.add_assertion(S["inicial"](0))
+            for k in range(K + 1):
+                if k > 0:
+                    solver.add_assertion(S["passo"](k - 1))
+                solver.push()
+                solver.add_assertion(Not(prop(S["estado"](k))))
+                if solver.solve():
+                    traco = extrair_traco(S, solver.get_model(), k)
+                    solver.pop()
+                    return k, traco
+                solver.pop()
+                # A propriedade no prefixo é consequência do UNSAT anterior.
+                solver.add_assertion(prop(S["estado"](k)))
+        return None
+
+    return SolverReturnedUnknownResultError, bmc, extrair_traco, seguranca
+
+
+@app.cell
+def _(Fraction):
+    # [LLM] Validação concreta e independente do solver.
+    def validar_traco(S, traco):
+        p = S["parametros"]
+        P, rho, d_min, d_max, K = (p[v] for v in ("P", "rho", "d_min", "d_max", "K"))
+
+        def exige(condicao, j, motivo):
+            if not condicao:
+                raise ValueError(f"Traço inválido no passo {j}: {motivo}")
+
+        exige(bool(traco), 0, "traço vazio")
+        inicial = dict(x=0, y=0, q=False, e1=0, e2=0, f1=0, f2=0,
+                       s1=True, s2=True, a=0, tau=0, r1=False, r2=False,
+                       T=0, c1=0, c2=0)
+        exige(all(traco[0][v] == val for v, val in inicial.items()),
+               0, "estado inicial")
+        T = Fraction(0)
+        for j, B in enumerate(traco):
+            exige(0 <= B["x"] <= P and B["y"] >= 0, j, "temporizadores")
+            exige(not B["q"] or B["y"] <= d_max, j, "atraso máximo")
+            for i in (1, 2):
+                f, s = B[f"f{i}"], B[f"s{i}"]
+                exige(type(f) is int and f >= 0 and s == (f < K),
+                       j, f"contador/modo do sensor {i}")
+            T += B["tau"]
+            exige(B["T"] == T and B["c1"] == T + B["e1"]
+                   and B["c2"] == T + B["e2"], j, "relógios reconstruídos")
+            if j == 0:
+                continue
+            A = traco[j - 1]
+            a, tau = B["a"], B["tau"]
+
+            def iguais(*vs):
+                return all(A[v] == B[v] for v in vs)
+
+            exige(a in (1, 2, 3), j, "rótulo desconhecido")
+            exige(tau > 0 if a == 3 else tau == 0, j, "duração")
+            exige(a == 2 or not (B["r1"] or B["r2"]), j, "escolhas fora da entrega")
+            if a == 1:  # envia
+                exige(A["x"] == P and not A["q"], j, "guarda do envio")
+                exige(B["x"] == B["y"] == 0 and B["q"], j, "efeito do envio")
+                exige(iguais("e1", "f1", "s1", "e2", "f2", "s2"),
+                       j, "sensores alterados no envio")
+            elif a == 2:  # entrega
+                exige(A["q"] and d_min <= A["y"] <= d_max, j, "guarda da entrega")
+                exige(not B["q"] and iguais("x", "y"), j, "efeito da entrega")
+                for i in (1, 2):
+                    e, f, s, r = (f"{v}{i}" for v in ("e", "f", "s", "r"))
+                    if B[r]:
+                        exige(B[e] == d_min - A["y"] and B[f] == 0 and B[s],
+                               j, f"receção do sensor {i}")
+                    else:
+                        exige(B[e] == A[e] and B[f] == A[f] + 1
+                               and B[s] == (B[f] < K), j, f"perda do sensor {i}")
+            else:  # tempo
+                exige(iguais("q", "f1", "s1", "f2", "s2"), j, "modos/contadores")
+                exige(B["x"] == A["x"] + tau, j, "evolução de x")
+                exige(B["y"] == A["y"] + (tau if A["q"] else 0), j, "evolução de y")
+                for i in (1, 2):
+                    exige(abs(B[f"e{i}"] - A[f"e{i}"]) <= rho * tau,
+                           j, f"deriva do sensor {i}")
+        return True
+
+    return (validar_traco,)
+
+
+@app.cell
+def _(Fraction, mo, rotulos):
+    # [LLM] Apresentação dos traços com valores exatos.
+    def formatar(v):
+        v = Fraction(v)
+        for casas in range(7):
+            escala = 10 ** casas
+            if escala % v.denominator == 0:
+                n = v.numerator * (escala // v.denominator)
+                sinal = "-" if n < 0 else ""
+                inteiro, resto = divmod(abs(n), escala)
+                return (f"{sinal}{inteiro}.{resto:0{casas}d}"
+                        if casas else f"{sinal}{inteiro}")
+        return str(v)
+
+    def evento(B):
+        nome = next(a for a, v in rotulos.items() if v == B["a"])
+        if nome == "entrega":
+            nome += " " + "".join("R" if B[r] else "L" for r in ("r1", "r2"))
+        return nome
+
+    def apresentar_traco(traco):
+        linhas = ["| k | Evento | τ | x | y | Canal | f₁ / modo | f₂ / modo |",
+                  "|---|---|---:|---:|---:|---|---|---|"]
+        relogios = ["| k | T | e₁ | e₂ | c₁ | c₂ | Desvio |",
+                    "|---|---:|---:|---:|---:|---:|---:|"]
+        for k, B in enumerate(traco):
+            canal = "TRÂNSITO" if B["q"] else "LIVRE"
+            modos = [f'{B[f"f{i}"]} / {"SINC" if B[f"s{i}"] else "DESSINC"}'
+                     for i in (1, 2)]
+            valores = [formatar(B[v]) for v in ("tau", "x", "y")]
+            linhas.append("| " + " | ".join([str(k), evento(B), *valores,
+                                             canal, *modos]) + " |")
+            valores = [formatar(B[v]) for v in ("T", "e1", "e2", "c1", "c2")]
+            relogios.append("| " + " | ".join([str(k), *valores,
+                              formatar(abs(B["e1"] - B["e2"]))]) + " |")
+        return mo.md("\n".join(linhas) + "\n\n" + "\n".join(relogios))
+
+    return apresentar_traco, evento, formatar
+
+
+@app.cell
+def _(Fraction, S, SolverReturnedUnknownResultError, apresentar_traco,
+      bmc, evento, formatar, mo, seguranca, validar_traco):
+    # [LLM] Experiências pedidas em R2 e interpretação a partir dos modelos.
+    from time import perf_counter
+
+    def verificar_limite(S, delta, profundidade):
+        inicio = perf_counter()
+        try:
+            resultado = bmc(S, seguranca(delta), profundidade)
+        except SolverReturnedUnknownResultError:
+            return dict(estado="UNKNOWN", resultado=None,
+                        segundos=perf_counter() - inicio)
+        segundos = perf_counter() - inicio
+        if resultado is None:
+            return dict(estado="UNSAT", resultado=None, segundos=segundos)
+        k, traco = resultado
+        validar_traco(S, traco)
+        B = traco[-1]
+        assert B["s1"] and B["s2"] and abs(B["e1"] - B["e2"]) > Fraction(delta)
+        assert k == len(traco) - 1
+        assert all(not (A["s1"] and A["s2"] and
+                        abs(A["e1"] - A["e2"]) > Fraction(delta)) for A in traco[:-1])
+        return dict(estado="SAT", resultado=resultado, segundos=segundos)
+
+    def apresentar_resultado(delta, profundidade, r):
+        cab = f"### δ = {delta} — {r['estado']}"
+        if r["estado"] == "UNSAT":
+            return mo.md(cab + f"\n\nNão existe violação até {profundidade} "
+                         "transições. Este resultado não demonstra segurança ilimitada.")
+        if r["estado"] == "UNKNOWN":
+            return mo.md(cab + "\n\nA verificação é inconclusiva.")
+        k, traco = r["resultado"]
+        B = traco[-1]
+        texto = (f"{cab}\n\nContraexemplo mínimo com **{k} transições**, "
+                 f"validado concretamente. No instante T = {formatar(B['T'])}, "
+                 f"ambos os sensores estão em SINC e o desvio "
+                 f"**{formatar(abs(B['e1'] - B['e2']))} > {delta}**.")
+        analise = []
+        for j, A in enumerate(traco[1:], 1):
+            anterior = traco[j - 1]
+            if A["a"] == 3:
+                analise.append(f"- Passo {j}: decorrem {formatar(A['tau'])} unidades "
+                               f"de tempo; os desvios passam de "
+                               f"({formatar(anterior['e1'])}, {formatar(anterior['e2'])}) "
+                               f"para ({formatar(A['e1'])}, {formatar(A['e2'])}).")
+            elif A["a"] == 2:
+                analise.append(f"- Passo {j}: {evento(A)} com atraso {formatar(anterior['y'])}. "
+                               f"Os desvios passam para ({formatar(A['e1'])}, "
+                               f"{formatar(A['e2'])}); os contadores ficam "
+                               f"em ({A['f1']}, {A['f2']}).")
+                if A["r1"] != A["r2"]:
+                    recebido = 1 if A["r1"] else 2
+                    perdido = 3 - recebido
+                    antes = abs(anterior["e1"] - anterior["e2"])
+                    depois = abs(A["e1"] - A["e2"])
+                    analise.append(
+                        f"  O atraso efetivo {formatar(anterior['y'])} é compensado "
+                        f"apenas por {formatar(A[f'e{recebido}'] + anterior['y'])}; "
+                        f"o sensor {recebido} fica com erro "
+                        f"{formatar(A[f'e{recebido}'])}. O sensor {perdido} "
+                        f"conserva o erro acumulado {formatar(A[f'e{perdido}'])}. "
+                        f"A diferença passa de {formatar(antes)} para "
+                        f"{formatar(depois)} nesse salto."
+                    )
+        return mo.vstack([mo.md(texto), apresentar_traco(traco),
+                          mo.md("\n".join(analise))])
+
+    profundidade_r2 = 16
+    resultados_r2 = {delta: verificar_limite(S, delta, profundidade_r2)
+                     for delta in ("0.5", "1")}
+    # Testes negativos do validador sobre o contraexemplo efetivamente obtido.
+    resultado05 = resultados_r2["0.5"]["resultado"]
+    testes_validador = 0
+    if resultado05 is not None:
+        _, original = resultado05
+        j_entrega = next(j for j, A in enumerate(original) if A["a"] == 2)
+        for j, v, valor in ((0, "f1", 1),
+                            (j_entrega, "x", original[j_entrega]["x"] / 2)):
+            adulterado = [dict(A) for A in original]
+            adulterado[j][v] = valor
+            try:
+                validar_traco(S, adulterado)
+            except ValueError:
+                testes_validador += 1
+            else:
+                raise AssertionError("O validador aceitou um traço inválido.")
+    mo.vstack([*(apresentar_resultado(d, profundidade_r2, r)
+                 for d, r in resultados_r2.items()),
+               mo.md(f"Testes negativos do validador: {testes_validador}/2 rejeitados.")
+               if resultado05 is not None else mo.md("Sem contraexemplo para testar.")])
+    return profundidade_r2, resultados_r2, testes_validador, verificar_limite
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Alínea 4 — dedução analítica.
+    mo.md(r"""
+    ## 4. Estimativa do maior desvio (R3)
+
+    ### 4.1. Majorante analítico
+
+    Escrevemos $D=d_{max}-d_{min}$. Uma receção com atraso
+    $d\in[d_{min},d_{max}]$ estabelece
+
+    $$
+    e_i=d_{min}-d\in[-D,0].
+    $$
+
+    O erro introduzido pela comunicação é, portanto, sempre não positivo.
+
+    **Tempo sem correção.** Para os parâmetros do protocolo,
+    $P>d_{max}$, pelo que cada envio tem uma entrega antes do próximo
+    envio. Se a última receção ocorreu na entrega do envio $n$, com
+    atraso $d_0$, o sensor pode perder as $K-1$ entregas seguintes
+    mantendo-se em SINC. Imediatamente antes da entrega do envio
+    $n+K$, ainda pode estar em SINC. Até esse instante decorrem no máximo
+
+    $$
+    KP+d_{max}-d_0\le KP+D.
+    $$
+
+    Se nunca recebeu uma mensagem, parte de $e_i=0$ no instante zero
+    e pode permanecer em SINC até à entrega do envio $K$, no máximo
+    $KP+d_{max}$. Assim, um limite uniforme para ambas as situações é
+
+    $$
+    A=KP+d_{max}.
+    $$
+
+    A deriva acumulada durante esse intervalo está entre
+    $-\rho A$ e $\rho A$. Juntando o erro de receção (ou o erro
+    inicial nulo), qualquer sensor em SINC satisfaz
+
+    $$
+    -D-\rho A\le e_i\le\rho A.
+    $$
+
+    Quando ambos estão em SINC, a largura desse intervalo dá
+
+    $$
+    |e_1-e_2|\le
+    \boxed{B=D+2\rho(KP+d_{max})}.
+    $$
+
+    O canal partilhado importa: se os sensores receberam na mesma
+    entrega, os seus desvios foram reiniciados no mesmo valor e a
+    diferença resulta apenas da deriva posterior. Se as últimas
+    receções foram em entregas distintas, as suas idades e os atrasos
+    de correção podem diferir, mas os envios estão espaçados de $P$.
+    Se as últimas receções foram em envios diferentes, as suas idades
+    diferem pelo menos $P-D>0$. Se nenhum recebeu, ambos partiram do
+    mesmo erro inicial. Se apenas um recebeu, a outra idade é medida
+    desde o instante zero. Não podemos escolher as duas histórias como
+    se fossem totalmente independentes. O intervalo individual é válido para ambos e basta
+    para o majorante; os extremos individuais não têm de ser atingíveis
+    em simultâneo. Também incluímos o caso em que um sensor ainda não
+    recebeu nenhuma mensagem. Logo, não afirmamos que $B$ é ótimo.
+
+    A dedução limita o desvio em qualquer execução do protocolo com
+    $P>d_{max}$. A prova indutiva sobre o FOTS será tratada separadamente
+    na alínea 5.
+    """)
+    return
+
+
+@app.cell
+def _(Fraction, S, mo, formatar):
+    # [LLM] Cálculo exato do majorante para os parâmetros do modelo.
+    def majorante_analitico(S):
+        p = S["parametros"]
+        P, rho, d_min, d_max, K = (p[v] for v in ("P", "rho", "d_min", "d_max", "K"))
+        if P <= d_max:
+            raise ValueError("Esta dedução pressupõe P > d_max.")
+        return d_max - d_min + 2 * rho * (K * P + d_max)
+
+    majorante = majorante_analitico(S)
+    mo.md(f"**Majorante analítico para os parâmetros originais: {formatar(majorante)}.**")
+    return majorante, majorante_analitico
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Fundamentação da pesquisa binária.
+    mo.md(r"""
+    ### 4.2. Pesquisa binária
+
+    Seja $m_k$ o maior desvio (supremo) com ambos em SINC, em estados
+    alcançáveis até $k$ transições. O BMC de $\varphi_\delta$ é
+    SAT quando existe um desvio estritamente superior a $\delta$,
+    e UNSAT quando $m_k\le\delta$.
+
+    Começamos com limite inferior zero, pois os desvios absolutos são
+    não negativos. Testamos o limite superior 1 e duplicamo-lo se
+    necessário até obter UNSAT. O limite é finito: até $k$ passos
+    temporais decorrem no máximo $kP$, e cada correção introduz um
+    erro em $[-D,0]$. Esta escolha não utiliza o majorante analítico.
+
+    Mantemos $l\le m_k\le u$, com $u$ confirmado por BMC.
+    Para $m=(l+u)/2$, SAT permite aumentar $l$ para $m$; UNSAT
+    permite reduzir $u$ para $m$. Usamos `Fraction` e terminamos
+    quando $u-l\le10^{-3}$. UNKNOWN interrompe a pesquisa.
+
+    Para reduzir o custo, na pesquisa excluímos dois passos temporais
+    consecutivos. Podem ser fundidos num só com a soma das durações:
+    os temporizadores são monótonos, os modos e contadores mantêm-se
+    e as desigualdades de deriva somam-se. O estado físico final é
+    preservado. Desta forma, qualquer violação de $\varphi_\delta$ até
+    $k$ passos continua alcançável em até $k$ passos, e cada traço
+    reduzido é também um traço original. A redução é usada apenas na
+    pesquisa do desvio; a relação de transição original não é alterada.
+
+    Devolvemos $u$, o menor limite testado sem violação. O intervalo
+    quantifica a incerteza e o extremo superior é comparado diretamente
+    com o majorante analítico, sem arredondamento nem truncagem.
+    """)
+    return
+
+
+@app.cell
+def _(And, Equals, Fraction, Int, Not, rotulos, verificar_limite,
+      SolverReturnedUnknownResultError):
+    # [LLM] Pesquisa binária reutilizando o BMC e o validador.
+    from time import perf_counter as _perf_counter
+
+    def reduzir_tempos(S):
+        """Restrição equivalente para alcançabilidade física até k passos."""
+        tempo = Int(rotulos["tempo"])
+
+        def sem_tempos_consecutivos(U, Up):
+            return Not(And(Equals(U["a"], tempo), Equals(Up["a"], tempo)))
+
+        def passo(k):
+            return And(S["passo"](k), sem_tempos_consecutivos(
+                S["estado"](k), S["estado"](k + 1)))
+
+        return dict(S, T=And(S["T"], sem_tempos_consecutivos(S["X"], S["Xp"])),
+                    passo=passo)
+
+    def maior_desvio(S, k, precisao="0.001", detalhes=False,
+                     resultados_anteriores=None):
+        """Devolve o extremo superior confirmado por BMC.
+
+        Resultados anteriores, se fornecidos, devem corresponder ao
+        mesmo sistema e à mesma profundidade.
+        """
+        eps = Fraction(precisao)
+        if eps <= 0:
+            raise ValueError("A precisão deve ser positiva.")
+        cache = {Fraction(d): r for d, r in (resultados_anteriores or {}).items()}
+        inicio = _perf_counter()
+        historico = []
+        reduzido = reduzir_tempos(S)
+
+        def consulta(delta):
+            reutilizado = delta in cache
+            if not reutilizado:
+                cache[delta] = verificar_limite(reduzido, delta, k)
+            r = cache[delta]
+            if r["estado"] == "UNKNOWN":
+                raise SolverReturnedUnknownResultError(
+                    f"Pesquisa inconclusiva para delta={delta}")
+            historico.append((delta, r["estado"], reutilizado))
+            return r["estado"]
+
+        l, u = Fraction(0), Fraction(1)
+        while consulta(u) == "SAT":
+            l, u = u, 2 * u
+        iteracoes = 0
+        while u - l > eps:
+            m = (l + u) / 2
+            if consulta(m) == "SAT":
+                l = m
+            else:
+                u = m
+            iteracoes += 1
+        resultado = dict(inferior=l, superior=u, iteracoes=iteracoes,
+                         segundos=_perf_counter() - inicio, historico=historico,
+                         precisao=eps)
+        return resultado if detalhes else u
+
+    return maior_desvio, reduzir_tempos
+
+
+@app.cell
+def _(S, SolverReturnedUnknownResultError, formatar, maior_desvio,
+      majorante, mo, profundidade_r2, resultados_r2):
+    # [LLM] Experiência e validação automática de R3.
+    try:
+        # Os resultados da alínea 3 já foram obtidos para este S e k.
+        pesquisa_r3 = maior_desvio(
+            S, profundidade_r2, detalhes=True,
+            resultados_anteriores=resultados_r2,
+        )
+    except SolverReturnedUnknownResultError:
+        pesquisa_r3 = None
+
+    if pesquisa_r3 is None:
+        _saida = mo.md("**Pesquisa inconclusiva (UNKNOWN).** Sem estimativa validada.")
+    else:
+        _l, _u = pesquisa_r3["inferior"], pesquisa_r3["superior"]
+        assert _u - _l <= pesquisa_r3["precisao"]
+        assert _u <= majorante, "O extremo superior excede o majorante analítico."
+        _linhas = ["| δ | BMC | Consulta |", "|---:|---|---|"]
+        for _d, _r, _cache in pesquisa_r3["historico"]:
+            _linhas.append(f"| {formatar(_d)} | {_r} | "
+                           f"{'Reutilizada' if _cache else 'Nova'} |")
+        _saida = mo.vstack([
+            mo.md("\n".join(_linhas)),
+            mo.md(
+                f"**Intervalo final:** [{formatar(_l)}, {formatar(_u)}]. "
+                f"Largura {formatar(_u - _l)}.\n\n"
+                f"Iterações de bisseção: {pesquisa_r3['iteracoes']}. "
+                f"Tempo adicional de pesquisa: {pesquisa_r3['segundos']:.3f} s "
+                "(exclui as consultas reutilizadas da alínea 3).\n\n"
+                f"**Estimativa por excesso: {formatar(_u)} ≤ "
+                f"{formatar(majorante)} (validação OK).**\n\n"
+                f"O intervalo caracteriza apenas o supremo até "
+                f"{profundidade_r2} transições. O majorante analítico "
+                "é uma garantia deduzida das regras do protocolo, sem "
+                "depender dessa profundidade."
+            ),
+        ])
+    _saida
+    return (pesquisa_r3,)
+
+
 if __name__ == "__main__":
     app.run()
