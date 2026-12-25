@@ -790,7 +790,6 @@ def _(Fraction, S, SolverReturnedUnknownResultError, apresentar_traco,
                if resultado05 is not None else mo.md("Sem contraexemplo para testar.")])
     return profundidade_r2, resultados_r2, testes_validador, verificar_limite
 
-
 @app.cell(hide_code=True)
 def _():
     # [LLM] Alínea 4 — dedução analítica.
@@ -1022,6 +1021,242 @@ def _(S, SolverReturnedUnknownResultError, formatar, maior_desvio,
         ])
     _saida
     return (pesquisa_r3,)
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Alínea 5 — construção e justificação do invariante.
+    mo.md(r"""
+    ## 5. Prova por invariante indutivo (R4)
+
+    Pretendemos provar $\varphi_B$, com o majorante $B$ da alínea 4,
+    para qualquer número de transições do FOTS original.
+
+    ### 5.1. Limite do tempo desde a última receção
+
+    Seja $D=d_{max}-d_{min}$. O envio reinicia simultaneamente
+    $x$ e $y$; em TRÂNSITO ambos avançam à mesma taxa. Assim,
+    precisamos da relação auxiliar
+
+    $$
+    q\Rightarrow x=y.
+    $$
+
+    Juntamente com o domínio, isto implica $x\le d_{max}$ em TRÂNSITO.
+
+    Para cada sensor definimos a expressão auxiliar (sem acrescentar
+    relógios ao FOTS)
+
+    $$
+    H_i=
+    \begin{cases}
+    f_iP+x, & \neg q\quad\text{(LIVRE)},\\
+    (f_i+1)P+x, & q\quad\text{(TRÂNSITO)}.
+    \end{cases}
+    $$
+
+    Se a última receção ocorreu na entrega do envio $n$ com atraso
+    $d_0$, o sensor perdeu $f_i$ entregas desde então. Em LIVRE,
+    estamos após a entrega do envio $n+f_i$, e em TRÂNSITO
+    aguardamos a entrega do envio $n+f_i+1$. A idade real é
+    $H_i-d_0$, pelo que $H_i$ a majora. Antes da primeira receção,
+    consideramos o instante inicial como referência ($n=0$, $d_0=0$);
+    nesse caso $H_i$ coincide com o tempo decorrido desde o início.
+
+    ### 5.2. Condições do invariante
+
+    O domínio $D(\mathsf X)$ da alínea 2 (distinto da constante
+    $D$ acima) garante temporizadores admissíveis e
+    $s_i\leftrightarrow f_i<K$. Usamos ainda, em ambos os modos
+    dos sensores, os limites de erro
+
+    $$
+    -D-\rho H_i\le e_i\le \rho H_i.
+    $$
+
+    O invariante é a conjunção do domínio, da relação $q\Rightarrow x=y$
+    e destes dois pares de desigualdades.
+
+    **Inicialização.** Os desvios, contadores e temporizadores são zero,
+    o canal está LIVRE e $H_i=0$. Todas as condições são satisfeitas.
+
+    **Preservação.**
+
+    | Evento | Evolução de $H_i$ e do erro |
+    |---|---|
+    | tempo | $H_i'=H_i+\tau'$ e $\lvert e_i'-e_i\rvert\le\rho\tau'$ |
+    | envia | $x=P$ passa a $x'=0$, $q'=\top$; $H_i'=H_i$ e $e_i'=e_i$ |
+    | entrega com perda | $f_i'=f_i+1$, $q'=\bot$; $H_i'=H_i$ e $e_i'=e_i$ |
+    | entrega com receção | $H_i'=x\ge0$, $e_i'=d_{min}-y\in[-D,0]$ |
+
+    Logo, os limites de erro são preservados. O domínio é respeitado
+    antes e depois de cada passo pela relação de transição original.
+    A relação $q\Rightarrow x=y$ é estabelecida no envio, preservada
+    pelo tempo em TRÂNSITO e deixa de impor igualdade na entrega.
+
+    **Implicação de segurança.** Em SINC, $f_i\le K-1$.
+    Em LIVRE, $H_i\le KP$, pois $x\le P$. Em TRÂNSITO,
+    $H_i\le KP+d_{max}$, pois $x=y\le d_{max}$. Assim,
+    quando ambos estão em SINC,
+
+    $$
+    -D-\rho(KP+d_{max})\le e_i\le\rho(KP+d_{max})
+    $$
+
+    e, pela largura do intervalo,
+
+    $$
+    |e_1-e_2|\le D+2\rho(KP+d_{max})=B.
+    $$
+
+    A condição auxiliar que liga $x$ a $y$ é essencial para passar
+    dos limites de erro à propriedade. A propriedade isolada só
+    limita a diferença atual e não controla a dívida de deriva
+    associada às perdas nem o instante de uma futura correção.
+    """)
+    return
+
+
+@app.cell
+def _(And, Not, Solver, SolverReturnedUnknownResultError):
+    # [LLM] Verificador genérico das três obrigações indutivas.
+    def e_invariante(S, inv, prop):
+        X, Xp = S["X"], S["Xp"]
+        obrigacoes = {
+            "Inicialização": (And(S["I"], Not(inv(X))), False),
+            "Preservação": (And(inv(X), S["T"], Not(inv(Xp))), True),
+            "Segurança": (And(inv(X), Not(prop(X))), False),
+        }
+
+        def valores(modelo, U):
+            return {v: modelo.get_value(s).constant_value()
+                    for v, s in U.items()}
+
+        resultados = {}
+        for nome, (formula, dois_estados) in obrigacoes.items():
+            with Solver(name="z3", solver_options={"random_seed": 0}) as solver:
+                solver.add_assertion(formula)
+                try:
+                    sat = solver.solve()
+                except SolverReturnedUnknownResultError:
+                    resultados[nome] = dict(estado="UNKNOWN", origem=None, destino=None)
+                    continue
+                if sat:
+                    modelo = solver.get_model()
+                    resultados[nome] = dict(
+                        estado="SAT", origem=valores(modelo, X),
+                        destino=valores(modelo, Xp) if dois_estados else None,
+                    )
+                else:
+                    resultados[nome] = dict(estado="UNSAT", origem=None, destino=None)
+        return resultados
+
+    return (e_invariante,)
+
+
+@app.cell
+def _(And, Equals, Implies, Ite, LE, Minus, Plus, Times, racional):
+    # [LLM] Invariante parametrizado e candidato intermédio.
+    from pysmt.shortcuts import ToReal
+
+    def invariante_sinc(S, ligar=True):
+        p = S["parametros"]
+        P = racional(p["P"])
+        rho = racional(p["rho"])
+        D = racional(p["d_max"] - p["d_min"])
+        zero = racional(0)
+
+        def inv(U):
+            condicoes = [S["dominio"](U)]
+            if ligar:
+                condicoes.append(Implies(U["q"], Equals(U["x"], U["y"])))
+            for i in (1, 2):
+                H = Plus(Times(P, ToReal(U[f"f{i}"])), U["x"],
+                         Ite(U["q"], P, zero))
+                deriva = Times(rho, H)
+                condicoes.extend([
+                    LE(Minus(Minus(zero, D), deriva), U[f"e{i}"]),
+                    LE(U[f"e{i}"], deriva),
+                ])
+            return And(condicoes)
+
+        return inv
+
+    return ToReal, invariante_sinc
+
+
+@app.cell
+def _(S, e_invariante, evento, formatar, invariante_sinc,
+      majorante_analitico, mo, seguranca):
+    # [LLM] Verificação dos candidatos e da demonstração final.
+    delta_r4 = majorante_analitico(S)
+    prop_r4 = seguranca(delta_r4)
+    inv_r4 = invariante_sinc(S)
+    resultados_r4 = {
+        "Propriedade isolada": e_invariante(S, prop_r4, prop_r4),
+        "Limites sem ligação x=y": e_invariante(S, invariante_sinc(S, ligar=False),
+                                               prop_r4),
+        "Invariante completo": e_invariante(S, inv_r4, prop_r4),
+    }
+    assert all(r["estado"] == "UNSAT"
+               for r in resultados_r4["Invariante completo"].values())
+
+    def apresentar_prova(resultados):
+        return mo.md("\n".join([
+            "| Candidato | Inicialização | Preservação | Segurança |",
+            "|---|---|---|---|",
+            *["| " + nome + " | " + " | ".join(
+                provas[o]["estado"] for o in ("Inicialização", "Preservação", "Segurança")
+            ) + " |" for nome, provas in resultados.items()],
+        ]))
+
+    def explicar_falhas(resultados):
+        textos = []
+        falha = resultados["Propriedade isolada"]["Preservação"]
+        if falha["estado"] == "SAT":
+            A, B = falha["origem"], falha["destino"]
+            textos.append(
+                f"**Propriedade isolada.** O solver encontrou um passo "
+                f"{evento(B)} com erros antes "
+                f"({formatar(A['e1'])}, {formatar(A['e2'])}) e depois "
+                f"({formatar(B['e1'])}, {formatar(B['e2'])}). "
+                f"A diferença passa de {formatar(abs(A['e1'] - A['e2']))} "
+                f"para {formatar(abs(B['e1'] - B['e2']))}; ambos ficam em SINC. "
+                + ("Na origem ambos estão em SINC e a diferença respeita o limite. "
+                   if A["s1"] and A["s2"] else
+                   "Na origem há pelo menos um sensor em DESSINC, pelo que a "
+                   "implicação de segurança é verdadeira por vacuidade. ")
+                + "É uma falha de indução: o estado de origem não foi "
+                  "demonstrado alcançável a partir do estado inicial."
+            )
+        falha = resultados["Limites sem ligação x=y"]["Segurança"]
+        if falha["estado"] == "SAT":
+            A = falha["origem"]
+            textos.append(
+                f"**Sem a ligação entre os temporizadores.** O modelo da "
+                f"falha de implicação tem x = {formatar(A['x'])}, "
+                f"y = {formatar(A['y'])}, canal "
+                f"{'TRÂNSITO' if A['q'] else 'LIVRE'}, "
+                f"contadores ({A['f1']}, {A['f2']}) e diferença "
+                f"{formatar(abs(A['e1'] - A['e2']))}. "
+                "Os limites de erro permitem um estado demasiado permissivo. "
+                "A igualdade em TRÂNSITO exclui esta situação."
+            )
+        return mo.md("\n\n".join(textos))
+
+    mo.vstack([
+        mo.md(f"### 5.3. Validação automática ($\\delta={formatar(delta_r4)}$)"),
+        mo.md(r"Consultamos, separadamente, $I\land\neg inv$, "
+              r"$inv\land T\land\neg inv'$ e $inv\land\neg\varphi$. "
+              "UNSAT prova a obrigação, SAT fornece um contraexemplo "
+              "à obrigação e UNKNOWN é inconclusivo."),
+        apresentar_prova(resultados_r4),
+        explicar_falhas(resultados_r4),
+        mo.md("**As três obrigações do invariante completo são UNSAT. "
+              "A propriedade de segurança para o majorante está demonstrada "
+              "para qualquer número de transições do FOTS original.**"),
+    ])
+    return delta_r4, inv_r4, prop_r4, resultados_r4
 
 
 if __name__ == "__main__":
