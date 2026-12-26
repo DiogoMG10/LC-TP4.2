@@ -1905,7 +1905,7 @@ def _():
 
     ### Diálogo utilizado (código complementar)
 
-    - Diálogo de desenvolvimento: **[https://chatgpt.com/share/6b2ff661-6d80-83ed-ba66-567cea91c104]**.
+    - [Diálogo de desenvolvimento no ChatGPT](https://chatgpt.com/share/6b2ff661-6d80-83ed-ba66-567cea91c104)
     """)
     return
 
