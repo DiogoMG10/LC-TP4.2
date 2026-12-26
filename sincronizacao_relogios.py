@@ -767,6 +767,14 @@ def _(Fraction, S, SolverReturnedUnknownResultError, apresentar_traco,
     profundidade_r2 = 16
     resultados_r2 = {delta: verificar_limite(S, delta, profundidade_r2)
                      for delta in ("0.5", "1")}
+    assert resultados_r2["0.5"]["estado"] == "SAT", (
+        f"Contraexemplo obrigatório para δ=0,5 não confirmado: "
+        f"{resultados_r2['0.5']['estado']}"
+    )
+    assert resultados_r2["1"]["estado"] == "UNSAT", (
+        f"Regressão para δ=1 até {profundidade_r2} transições: "
+        f"{resultados_r2['1']['estado']}"
+    )
     # Testes negativos do validador sobre o contraexemplo efetivamente obtido.
     resultado05 = resultados_r2["0.5"]["resultado"]
     testes_validador = 0
@@ -995,7 +1003,10 @@ def _(S, SolverReturnedUnknownResultError, formatar, maior_desvio,
         pesquisa_r3 = None
 
     if pesquisa_r3 is None:
-        _saida = mo.md("**Pesquisa inconclusiva (UNKNOWN).** Sem estimativa validada.")
+        raise AssertionError(
+            "Pesquisa inconclusiva (UNKNOWN): estimativa e comparação "
+            "obrigatória com o majorante não validadas."
+        )
     else:
         _l, _u = pesquisa_r3["inferior"], pesquisa_r3["superior"]
         assert _u - _l <= pesquisa_r3["precisao"]
@@ -1500,7 +1511,10 @@ def _(S_rec, SolverReturnedUnknownResultError, bmc, reduzir_tempos, recuperacao,
     segundos_rec = _perf_counter_rec() - inicio_rec
 
     if contraexemplo_rec is None:
-        _saida_rec = mo.md(f"**Prazo P: {estado_rec} até 16 transições.**")
+        raise AssertionError(
+            f"Contraexemplo obrigatório para o prazo P não confirmado: "
+            f"{estado_rec} até 16 transições."
+        )
     else:
         _k, _traco = contraexemplo_rec
         validar_traco_recuperacao(S_rec, _traco)
@@ -1639,6 +1653,107 @@ def _(S, cria_sistema, profundidade_r2, resultados_r2, verificar_limite,
         ),
     ])
     return S12, delta_r7, resultado_r7
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Experiência de eficiência computacional e escalabilidade.
+    mo.md(r"""
+    ## 8. Eficiência computacional e escalabilidade
+
+    Fixamos o sistema original ($P=10$) e usamos o majorante analítico
+    demonstrado na alínea 5 como tolerância. Assim, esperamos UNSAT em
+    todas as profundidades e o BMC não termina antecipadamente por SAT.
+
+    Usamos a variante com redução de passos temporais consecutivos
+    justificada na alínea 4. Avaliamos o custo desta variante, não o
+    do BMC sem redução. Fazemos um aquecimento a profundidade 4,
+    excluído das medições, e três repetições por profundidade, cada
+    uma com um novo solver.
+
+    O tempo registado por `verificar_limite` inclui a chamada ao BMC,
+    a instanciação das fórmulas, a criação do solver e as consultas.
+    Não inclui a construção do FOTS reduzido, a validação concreta do
+    traço nem a apresentação dos resultados. A dimensão indicada é
+    o número nominal de símbolos das cópias do estado, não o número
+    de operações internas do Z3. As medições são exploratórias e não
+    estabelecem a complexidade assintótica do algoritmo.
+    """)
+    return
+
+@app.cell
+def _(S, majorante, reduzir_tempos, verificar_limite, formatar, mo):
+    # [LLM] Medições e interpretação geradas a partir das execuções.
+    from statistics import median as _mediana
+
+    profundidades_escala = (8, 16, 24)
+    repeticoes_escala = 3
+    _S_reduzido = reduzir_tempos(S)
+    _n_variaveis = len(_S_reduzido["estado"](0))
+
+    _aquecimento = verificar_limite(_S_reduzido, majorante, 4)
+    assert _aquecimento["estado"] == "UNSAT", (
+        f"Aquecimento inconclusivo ou inesperado: {_aquecimento['estado']}"
+    )
+
+    resultados_escala = []
+    for _k in profundidades_escala:
+        _ensaios = [
+            verificar_limite(_S_reduzido, majorante, _k)
+            for _ in range(repeticoes_escala)
+        ]
+        _estados = [r["estado"] for r in _ensaios]
+        assert all(e == "UNSAT" for e in _estados), (
+            f"Resultados inesperados na profundidade {_k}: {_estados}"
+        )
+        _tempos = [r["segundos"] for r in _ensaios]
+        resultados_escala.append(dict(
+            profundidade=_k,
+            copias=_k + 1,
+            simbolos=_n_variaveis * (_k + 1),
+            estado="UNSAT",
+            tempos=_tempos,
+            minimo=min(_tempos),
+            maximo=max(_tempos),
+            mediana=_mediana(_tempos),
+        ))
+
+    _linhas = [
+        "| k | Cópias | Símbolos | Estado | Mín. (s) | Máx. (s) | Mediana (s) |",
+        "|---:|---:|---:|---|---:|---:|---:|",
+    ]
+    for _r in resultados_escala:
+        _linhas.append(
+            f"| {_r['profundidade']} | {_r['copias']} | {_r['simbolos']} | "
+            f"{_r['estado']} | {_r['minimo']:.4f} | {_r['maximo']:.4f} | "
+            f"{_r['mediana']:.4f} |"
+        )
+
+    _primeiro, _ultimo = resultados_escala[0], resultados_escala[-1]
+    _medianas = [r["mediana"] for r in resultados_escala]
+    _tendencia = (
+        "As medianas observadas são não decrescentes."
+        if _medianas == sorted(_medianas)
+        else "As medianas observadas não são monotonicamente crescentes."
+    )
+
+    mo.vstack([
+        mo.md(
+            f"**Tolerância:** {formatar(majorante)}. "
+            f"**Repetições por profundidade:** {repeticoes_escala}."
+        ),
+        mo.md("\n".join(_linhas)),
+        mo.md(
+            f"As {len(profundidades_escala) * repeticoes_escala} execuções "
+            "medidas devolveram UNSAT. "
+            f"Entre k = {_primeiro['profundidade']} e "
+            f"k = {_ultimo['profundidade']}, a mediana passou de "
+            f"{_primeiro['mediana']:.4f} s para "
+            f"{_ultimo['mediana']:.4f} s. "
+            f"{_tendencia} A variabilidade e a dimensão limitada do "
+            "ensaio impedem inferir uma lei de crescimento geral."
+        ),
+    ])
+    return profundidades_escala, repeticoes_escala, resultados_escala
 
 if __name__ == "__main__":
     app.run()
