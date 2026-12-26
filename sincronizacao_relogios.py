@@ -1539,6 +1539,106 @@ def _(S_rec, SolverReturnedUnknownResultError, bmc, reduzir_tempos, recuperacao,
     _saida_rec
     return contraexemplo_rec, estado_rec, segundos_rec
 
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Alínea 7 — alteração do período de envio.
+    mo.md(r"""
+    ## 7. Aumento do período de envio para 12 (R2)
+
+    Mantemos $\delta=1$ e os restantes parâmetros originais.
+    Reutilizamos o FOTS da alínea 2, sem a instrumentação de recuperação.
+
+    Um período maior permite acumular deriva durante mais tempo entre
+    receções, embora o número de perdas consecutivas permitido em
+    SINC seja o mesmo. O majorante analítico aumenta de $1,01$ para
+    $1,13$, mas esse aumento, por si só, não prova uma violação.
+    Procuramos um contraexemplo concreto por BMC até 16 transições.
+    """)
+    return
+
+
+@app.cell
+def _(S, cria_sistema, profundidade_r2, resultados_r2, verificar_limite,
+      apresentar_traco, formatar, mo, rotulos, majorante_analitico):
+    # [LLM] Reutilização do modelo, BMC, validador e apresentação dos traços.
+    S12 = cria_sistema(**(S["parametros"] | {"P": 12}))
+    delta_r7 = "1"
+    resultado_r7 = verificar_limite(S12, delta_r7, profundidade_r2)
+
+    assert resultado_r7["estado"] == "SAT", (
+        f"Esperava-se um contraexemplo para P=12: {resultado_r7['estado']}"
+    )
+
+    _k, _traco = resultado_r7["resultado"]
+    _B = _traco[-1]
+    _desvio = abs(_B["e1"] - _B["e2"])
+
+    _linhas = [
+        "| Sensor | Última receção | Atraso | Tempo sem correção | Erro de referência | Deriva acumulada | Erro final | Perdas |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+
+    for _i in (1, 2):
+        _j = max(
+            (j for j, A in enumerate(_traco)
+             if A["a"] == rotulos["entrega"] and A[f"r{_i}"]),
+            default=0,
+        )
+        _A = _traco[_j]
+        _e = f"e{_i}"
+        _rececao = formatar(_A["T"]) if _j else "Nenhuma (início)"
+        _atraso = formatar(_traco[_j - 1]["y"]) if _j else "—"
+        _linhas.append("| " + " | ".join([
+            str(_i),
+            _rececao,
+            _atraso,
+            formatar(_B["T"] - _A["T"]),
+            formatar(_A[_e]),
+            formatar(_B[_e] - _A[_e]),
+            formatar(_B[_e]),
+            str(_B[f"f{_i}"]),
+        ]) + " |")
+
+    _estado10 = resultados_r2[delta_r7]["estado"]
+    _comparacao = {
+        "UNSAT": "Não foi encontrada nenhuma violação dentro do horizonte.",
+        "SAT": "Foi encontrado um contraexemplo dentro do horizonte.",
+        "UNKNOWN": "A verificação foi inconclusiva.",
+    }[_estado10]
+
+    mo.vstack([
+        mo.md(
+            f"### P = 12, δ = 1 — SAT\n\n"
+            f"Contraexemplo mínimo com **{_k} transições**, "
+            f"validado independentemente, em T = {formatar(_B['T'])}. "
+            f"O desvio é **{formatar(_desvio)} > 1**. "
+            f"Tempo de BMC: {resultado_r7['segundos']:.3f} s."
+        ),
+        apresentar_traco(_traco),
+        mo.md("### 7.1. Interpretação do contraexemplo"),
+        mo.md("\n".join(_linhas)),
+        mo.md(
+            f"Os sensores têm {_B['f1']} e {_B['f2']} perdas consecutivas, "
+            f"ambos abaixo de K = {S12['parametros']['K']}, e permanecem em SINC. "
+            f"Os erros finais são {formatar(_B['e1'])} e {formatar(_B['e2'])}; "
+            f"a diferença resulta dos erros de referência e da deriva "
+            f"acumulada desde a última receção (ou desde o início). "
+            "Um envio não corrige os relógios: a correção só ocorre "
+            "quando o sensor recebe efetivamente a mensagem."
+        ),
+        mo.md(
+            "### 7.2. Comparação dos períodos\n\n"
+            f"| P | Majorante | BMC até {profundidade_r2} transições |\n"
+            "|---:|---:|---|\n"
+            f"| 10 | {formatar(majorante_analitico(S))} | {_estado10} |\n"
+            f"| 12 | {formatar(majorante_analitico(S12))} | SAT |\n\n"
+            f"Para P = 10: {_comparacao} "
+            "Um resultado UNSAT limitado não constitui uma prova "
+            "de segurança ilimitada. Para P = 12, o contraexemplo "
+            "validado demonstra que a propriedade com δ = 1 é falsa."
+        ),
+    ])
+    return S12, delta_r7, resultado_r7
 
 if __name__ == "__main__":
     app.run()
