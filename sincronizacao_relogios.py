@@ -1755,5 +1755,159 @@ def _(S, majorante, reduzir_tempos, verificar_limite, formatar, mo):
     ])
     return profundidades_escala, repeticoes_escala, resultados_escala
 
+@app.cell
+def _(S, S12, profundidade_r2, pesquisa_r3, profundidades_escala,
+      repeticoes_escala, majorante, formatar, mo):
+    # [LLM] Reprodutibilidade — versões obtidas do ambiente em execução.
+    from platform import python_version as _python_version
+    from importlib.metadata import version as _version
+    from z3 import get_version_string as _z3_version
+
+    _p = S["parametros"]
+    _periodos = ", ".join(formatar(A["parametros"]["P"]) for A in (S, S12))
+    _profundidades = ", ".join(map(str, profundidades_escala))
+
+    mo.md(
+        "## 9. Reprodutibilidade\n\n"
+        "O ficheiro declara Python >= 3.14. Num ambiente Python com essa "
+        "versão, as dependências e o comando de execução são:\n\n"
+        "```bash\n"
+        "python -m pip install marimo pysmt z3-solver\n"
+        "python -m marimo run sincronizacao_relogios.py\n"
+        "```\n\n"
+        "### Ambiente da execução atual\n\n"
+        "| Componente | Versão |\n"
+        "|---|---|\n"
+        f"| Python | {_python_version()} |\n"
+        f"| Marimo | {_version('marimo')} |\n"
+        f"| pySMT | {_version('PySMT')} |\n"
+        f"| Z3 | {_z3_version()} |\n\n"
+        "### Configuração das verificações\n\n"
+        "| Elemento | Configuração |\n"
+        "|---|---|\n"
+        f"| Períodos P | {_periodos} |\n"
+        f"| ρ; d_min; d_max; K | {formatar(_p['rho'])}; "
+        f"{formatar(_p['d_min'])}; {formatar(_p['d_max'])}; {_p['K']} |\n"
+        "| Solver | Z3 |\n"
+        "| Semente | 0 no BMC e nas provas indutivas; "
+        "testes locais com configuração por omissão |\n"
+        "| Limite de tempo | Sem timeout explícito |\n"
+        f"| Profundidade das alíneas 3, 4 e 7 | {profundidade_r2} |\n"
+        "| BMC da recuperação (alínea 6) | 16 |\n"
+        f"| Precisão da pesquisa binária | {formatar(pesquisa_r3['precisao'])} |\n"
+        f"| Escalabilidade: profundidades | {_profundidades} |\n"
+        f"| Escalabilidade: tolerância e repetições | {formatar(majorante)}; "
+        f"{repeticoes_escala} por profundidade |\n"
+        "| Aquecimento da escalabilidade | Profundidade 4, não medido |\n\n"
+        "A aritmética dos parâmetros é racional exata. Os traços SAT "
+        "podem variar entre execuções sem deixar de ser válidos; "
+        "os tempos dependem do ambiente de execução."
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Síntese da correspondência com o enunciado e das limitações.
+    mo.md(r"""
+    ## 10. Rastreabilidade e limitações
+
+    | Requisito | Alíneas | Realização e validação |
+    |---|---|---|
+    | R1 | 1, 2 | Diagramas; `mestre`, `canal`, `sensor`, `compoe`, `cria_sistema` e `testar_fots` |
+    | R2 | 3, 7 | `bmc`, `verificar_limite` e `validar_traco`; estados SAT/UNSAT e interpretação dos contraexemplos |
+    | R3 | 4 | `maior_desvio` e `majorante_analitico`; validação da precisão e da comparação com o majorante |
+    | R4 | 5, 6 | `e_invariante`, `invariante_sinc` e `invariante_recuperacao`; três obrigações indutivas |
+    | R5 | 6 | `cria_recuperacao`, `recuperacao` e `validar_traco_recuperacao`; prova do prazo e contraexemplo para $P$ |
+
+    ### Limitações
+
+    - **BMC:** UNSAT exclui violações apenas até à profundidade
+      considerada; SAT com um traço válido refuta a propriedade.
+    - **Majorante:** a estimativa binária caracteriza o supremo
+      limitado, dentro da precisão escolhida. O majorante analítico
+      é conservador, não necessariamente ótimo, e a dedução considera
+      $P>d_{max}$.
+    - **Recuperação:** a passagem da propriedade de segurança para a
+      recuperação efetiva pressupõe progresso temporal, excluindo
+      execuções de Zenão ou que terminem prematuramente.
+    - **Eficiência:** o ensaio mede a variante reduzida do BMC em
+      três profundidades; não determina a complexidade assintótica
+      nem o comportamento para um número arbitrário de sensores.
+    """)
+    return
+
+
+@app.cell
+def _(S, S12, resultados_r2, profundidade_r2, pesquisa_r3, majorante,
+      limite_rec, contraexemplo_rec, resultado_r7, formatar, mo):
+    # [LLM] Conclusão baseada nos resultados efetivos das verificações.
+    _P = formatar(S["parametros"]["P"])
+    _P12 = formatar(S12["parametros"]["P"])
+    _k05 = resultados_r2["0.5"]["resultado"][0]
+    _krec = contraexemplo_rec[0]
+    _k12 = resultado_r7["resultado"][0]
+    _l = formatar(pesquisa_r3["inferior"])
+    _u = formatar(pesquisa_r3["superior"])
+
+    mo.md(
+        "## 11. Conclusão\n\n"
+        "A composição sincronizada dos autómatos híbridos foi "
+        "codificada como FOTS, utilizando desvios relativos ao mestre "
+        "e aritmética racional exata. Para P = " + _P + ", o BMC "
+        f"refutou a segurança com δ = 0,5 em {_k05} transições; "
+        f"para δ = 1 não encontrou violações até {profundidade_r2} "
+        "transições, sem demonstrar segurança ilimitada para essa "
+        f"tolerância. O supremo limitado ficou no intervalo [{_l}, {_u}], "
+        f"e o majorante {formatar(majorante)} foi demonstrado por "
+        "invariante indutivo para qualquer número de transições.\n\n"
+        f"A recuperação no prazo {formatar(limite_rec)} foi estabelecida "
+        "por uma propriedade de segurança e, com progresso temporal, "
+        f"ocorre efetivamente nesse prazo; o limite P foi refutado "
+        f"em {_krec} transições. A parametrização permitiu ainda "
+        f"demonstrar, com um contraexemplo de {_k12} transições, "
+        f"que P = {_P12} viola a especificação com δ = 1. "
+        "Os traços foram validados independentemente e a experiência "
+        "de escalabilidade avaliou o custo do BMC reduzido."
+    )
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Referências e identificação das contribuições da LLM.
+    mo.md(r"""
+    ## 12. Referências e utilização de ferramentas LLM
+
+    ### Referências
+
+    1. Lógica Computacional (2026/2027) — TP4, Exercício 2:
+       Sincronização de relógios numa rede de sensores.
+    2. Materiais teóricos da unidade curricular — Capítulo 5:
+       Sistemas Híbridos.
+    3. Lógica Computacional 2026/2027 — Trabalhos Práticos
+       (regras gerais).
+    4. Documento da unidade curricular — Uso de Ferramentas LLM.
+
+    ### Contribuições da LLM
+
+    Foi utilizado o ChatGPT como apoio à elaboração do trabalho.
+    As contribuições substanciais estão assinaladas no código
+    através de comentários `[LLM]`.
+
+    | Componente | Auxílio prestado pela LLM |
+    |---|---|
+    | Formulação matemática | Modelação dos autómatos, composição, propriedades, majorantes e invariantes. |
+    | Implementação | Geração e revisão do código Python/pySMT, dos diagramas, dos algoritmos e da instrumentação. |
+    | Testes e validação | Elaboração das verificações automáticas, do validador independente e da experiência de escalabilidade. |
+    | Interpretação | Análise dos traços, das obrigações de prova, dos resultados experimentais e das suas limitações. |
+    | Revisão | Confronto com o enunciado, correções de rigor e consolidação da documentação. |
+
+    ### Diálogo utilizado (código complementar)
+
+    - Diálogo de desenvolvimento: **[https://chatgpt.com/share/6b2ff661-6d80-83ed-ba66-567cea91c104]**.
+    """)
+    return
+
 if __name__ == "__main__":
     app.run()
