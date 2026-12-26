@@ -186,7 +186,7 @@ def _():
     )
     from pysmt.typing import REAL, INT, BOOL
 
-    rotulos = {"inicio": 0, "envia": 1, "entrega": 2, "tempo": 3}
+    rotulos = {"inicio": 0, "envia": 1, "entrega": 2, "tempo": 3, "cessa_perdas": 4}
 
     def racional(valor):
         return Real(Fraction(str(valor)))
@@ -504,7 +504,6 @@ def _(And, Bool, EqualsOrIff, Int, Not, S, Solver, cria_sistema, mo, racional, r
     ])
     return consultas_r1, resultados_r1, testar_fots
 
-
 @app.cell(hide_code=True)
 def _():
     # [LLM] Alínea 3 — verificação limitada.
@@ -790,6 +789,7 @@ def _(Fraction, S, SolverReturnedUnknownResultError, apresentar_traco,
                if resultado05 is not None else mo.md("Sem contraexemplo para testar.")])
     return profundidade_r2, resultados_r2, testes_validador, verificar_limite
 
+
 @app.cell(hide_code=True)
 def _():
     # [LLM] Alínea 4 — dedução analítica.
@@ -905,8 +905,9 @@ def _():
     e as desigualdades de deriva somam-se. O estado físico final é
     preservado. Desta forma, qualquer violação de $\varphi_\delta$ até
     $k$ passos continua alcançável em até $k$ passos, e cada traço
-    reduzido é também um traço original. A redução é usada apenas na
-    pesquisa do desvio; a relação de transição original não é alterada.
+    reduzido é também um traço original. A redução é usada na pesquisa
+    do desvio e no BMC do contraexemplo da alínea 6; não é aplicada às
+    provas indutivas. A relação de transição original não é alterada.
 
     Devolvemos $u$, o menor limite testado sem violação. O intervalo
     quantifica a incerteza e o extremo superior é comparado diretamente
@@ -1021,7 +1022,6 @@ def _(S, SolverReturnedUnknownResultError, formatar, maior_desvio,
         ])
     _saida
     return (pesquisa_r3,)
-
 
 @app.cell(hide_code=True)
 def _():
@@ -1256,7 +1256,288 @@ def _(S, e_invariante, evento, formatar, invariante_sinc,
               "A propriedade de segurança para o majorante está demonstrada "
               "para qualquer número de transições do FOTS original.**"),
     ])
-    return delta_r4, inv_r4, prop_r4, resultados_r4
+    return delta_r4, inv_r4, prop_r4, resultados_r4, apresentar_prova
+
+
+@app.cell(hide_code=True)
+def _():
+    # [LLM] Alínea 6 — instrumentação e demonstração da recuperação.
+    mo.md(r"""
+    ## 6. Recuperação quando cessam as perdas (R4, R5)
+
+    Acrescentamos ao FOTS um booleano $b$ (fase sem perdas) e um
+    relógio real $w$. Inicialmente $b=\bot$ e $w=0$.
+    Um novo evento instantâneo `cessa_perdas` pode ocorrer uma única vez,
+    em qualquer estado da fase normal. Preserva as variáveis físicas,
+    estabelece $b'=\top$ e $w'=0$. A partir daí, todas as entregas
+    são recebidas pelos dois sensores e $w$ mede o tempo desde esse
+    evento ($w'=w+\tau'$). Antes dele, o sistema original evolui livremente.
+    Assim, é possível alcançar DESSINC antes de cessarem as perdas.
+
+    ### 6.1. Prazo e propriedade de segurança
+
+    Fixamos um sensor $i$ (as duas instâncias são simétricas). Em LIVRE,
+    o próximo envio pode demorar até $P-x$ e a entrega até mais
+    $d_{max}$. Em TRÂNSITO já existe uma mensagem, que será entregue
+    após no máximo $d_{max}-y$.
+
+    Quando cessam as perdas, a próxima entrega faz o sensor regressar
+    a SINC, seja qual for o contador anterior. O prazo uniforme é
+
+    $$
+    L=P+d_{max}.
+    $$
+
+    Este majorante não é ótimo para os parâmetros originais. Se o
+    sensor está em DESSINC e o canal está LIVRE quando cessam as perdas,
+    já ocorreu pelo menos uma entrega desde o último envio. Como
+    $x=y$ em TRÂNSITO e o atraso da entrega é pelo menos $d_{min}$,
+    temos $x\ge d_{min}$ nessa situação. A espera restante é então
+    limitada por $P-d_{min}+d_{max}=10,4$. Em TRÂNSITO, o limite
+    $d_{max}$ é ainda menor para os parâmetros originais.
+    Mantemos o majorante uniforme $L$ solicitado no enunciado.
+
+    Formulamos a propriedade como segurança:
+
+    $$
+    \psi_L\equiv(b\land\neg s_i)\Rightarrow w\le L.
+    $$
+
+    Esta propriedade exclui estados ainda dessincronizados após o prazo.
+    A desigualdade não estrita exprime o prazo solicitado, sem pressupor
+    que $w=L$ seja alcançável enquanto o sensor está em DESSINC.
+    Para os parâmetros originais, o limite mais apertado acima exclui
+    essa igualdade nos estados alcançáveis nessa situação.
+    Para concluir recuperação efetiva, precisamos de progresso do
+    tempo (execuções com tempo divergente; não uma execução de Zenão
+    que permaneça antes do prazo). Se o tempo ultrapassar o prazo,
+    a propriedade obriga o sensor a estar em SINC. A prova de segurança,
+    por si só, não exclui execuções que parem ou acumulem tempo finito.
+
+    ### 6.2. Invariante
+
+    Mantemos o domínio físico, $w\ge0$ e $\neg b\Rightarrow w=0$.
+    Enquanto $b\land\neg s_i$, impomos as condições
+
+    $$
+    \neg q\Rightarrow w\le x,\qquad
+    q\Rightarrow w\le P+y.
+    $$
+
+    Em LIVRE isto equivale a $w+P-x+d_{max}\le L$; em TRÂNSITO,
+    a $w+d_{max}-y\le L$.
+
+    **Inicialização.** A fase sem perdas ainda não começou.
+    Na mudança de fase, $w=0$, e ambos os limites são satisfeitos.
+
+    **Preservação.** Antes da mudança de fase $w=0$.
+    Depois dela:
+
+    - No tempo, $w$ e $x$ avançam juntos em LIVRE; em TRÂNSITO,
+      $w$ e $y$ avançam juntos.
+    - No envio, partimos de LIVRE com $x=P$ e $w\le P$.
+      Após reiniciar $y'=0$, obtemos $w'\le P+y'$.
+    - Na entrega, ambos recebem e ficam em SINC. A condição sobre
+      o sensor DESSINC deixa de se aplicar. Como não há perdas,
+      um sensor em SINC permanece nesse modo.
+
+    **Segurança.** Em LIVRE, $w\le x\le P$.
+    Em TRÂNSITO, $w\le P+y\le P+d_{max}$.
+    Logo, o invariante implica $\psi_L$ para qualquer número de passos.
+    """)
+    return
+
+
+@app.cell
+def _(And, Equals, Iff, Implies, Int, Ite, Not, Or, Plus,
+      preserva, racional, rotulos):
+    # [LLM] Extensão conservativa do FOTS para a recuperação.
+    from pysmt.shortcuts import Symbol as _Symbol
+    from pysmt.typing import BOOL as _BOOL, REAL as _REAL
+
+    def cria_recuperacao(S, i=1):
+        if i not in (1, 2):
+            raise ValueError("Sensor inválido.")
+
+        def estado(k):
+            return S["estado"](k) | {
+                "b": _Symbol(f"b_{k}", _BOOL),
+                "w": _Symbol(f"w_{k}", _REAL),
+            }
+
+        X, Xp = estado(0), estado(1)
+        zero = racional(0)
+        I = And(S["I"], Not(X["b"]), Equals(X["w"], zero))
+        entrega = Equals(Xp["a"], Int(rotulos["entrega"]))
+        normal = And(
+            S["T"], Iff(Xp["b"], X["b"]),
+            Implies(And(X["b"], entrega), And(Xp["r1"], Xp["r2"])),
+            Equals(Xp["w"], Ite(X["b"], Plus(X["w"], Xp["tau"]), X["w"])),
+        )
+        fisicas = ("x", "y", "q", "e1", "e2", "f1", "f2", "s1", "s2")
+        cessa = And(
+            Not(X["b"]), Xp["b"], Equals(Xp["w"], zero),
+            Equals(Xp["a"], Int(rotulos["cessa_perdas"])),
+            Equals(Xp["tau"], zero), Not(Xp["r1"]), Not(Xp["r2"]),
+            preserva(X, Xp, fisicas), S["dominio"](X), S["dominio"](Xp),
+        )
+        T = Or(normal, cessa)
+
+        def inicial(k=0):
+            U = estado(k)
+            return I.substitute({X[v]: U[v] for v in X})
+
+        def passo(k):
+            U, Up = estado(k), estado(k + 1)
+            sub = {X[v]: U[v] for v in X}
+            sub.update({Xp[v]: Up[v] for v in Xp})
+            return T.substitute(sub)
+
+        return dict(S, X=X, Xp=Xp, I=I, T=T, estado=estado,
+                    inicial=inicial, passo=passo, sensor_recuperacao=i)
+
+    return (cria_recuperacao,)
+
+
+@app.cell
+def _(And, Equals, GE, Implies, LE, Not, Plus, racional):
+    # [LLM] Propriedade e invariante de recuperação, parametrizados pelo sensor.
+    def recuperacao(S, limite):
+        s = f"s{S['sensor_recuperacao']}"
+
+        def prop(U):
+            return Implies(And(U["b"], Not(U[s])), LE(U["w"], racional(limite)))
+
+        return prop
+
+    def invariante_recuperacao(S):
+        s = f"s{S['sensor_recuperacao']}"
+        P = racional(S["parametros"]["P"])
+        zero = racional(0)
+
+        def inv(U):
+            return And(
+                S["dominio"](U), GE(U["w"], zero),
+                Implies(Not(U["b"]), Equals(U["w"], zero)),
+                Implies(And(U["b"], Not(U[s])),
+                        And(Implies(Not(U["q"]), LE(U["w"], U["x"])),
+                            Implies(U["q"], LE(U["w"], Plus(P, U["y"]))))),
+            )
+
+        return inv
+
+    return invariante_recuperacao, recuperacao
+
+
+@app.cell
+def _(rotulos, validar_traco):
+    # [LLM] Validação independente da instrumentação e da projeção física.
+    def validar_traco_recuperacao(S, traco):
+        def exige(condicao, j, motivo):
+            if not condicao:
+                raise ValueError(f"Recuperação: passo {j} inválido ({motivo}).")
+
+        exige(bool(traco), 0, "traço vazio")
+        exige(not traco[0]["b"] and traco[0]["w"] == 0, 0, "fase inicial")
+        fisicas = ("x", "y", "q", "e1", "e2", "f1", "f2", "s1", "s2",
+                   "T", "c1", "c2")
+        projecao = [traco[0]]
+        for j, B in enumerate(traco[1:], 1):
+            A = traco[j - 1]
+            exige(type(B["b"]) is bool and B["w"] >= 0, j, "monitor")
+            if B["a"] == rotulos["cessa_perdas"]:
+                exige(not A["b"] and B["b"] and B["w"] == 0, j, "mudança de fase")
+                exige(B["tau"] == 0 and not (B["r1"] or B["r2"]),
+                       j, "evento instantâneo")
+                exige(all(A[v] == B[v] for v in fisicas), j, "estado físico alterado")
+            else:
+                exige(B["b"] == A["b"], j, "fase alterada indevidamente")
+                exige(B["w"] == A["w"] + (B["tau"] if A["b"] else 0),
+                       j, "evolução de w")
+                if A["b"] and B["a"] == rotulos["entrega"]:
+                    exige(B["r1"] and B["r2"], j, "perda após mudança de fase")
+                projecao.append(B)
+        # Remover apenas o salto de instrumentação deixa um traço original.
+        validar_traco(S, projecao)
+        return True
+
+    return (validar_traco_recuperacao,)
+
+
+@app.cell
+def _(S, e_invariante, cria_recuperacao, invariante_recuperacao, mo, recuperacao,
+      formatar, apresentar_prova):
+    # [LLM] Demonstração no sistema estendido sem redução temporal.
+    S_rec = cria_recuperacao(S, i=1)
+    limite_rec = S_rec["parametros"]["P"] + S_rec["parametros"]["d_max"]
+    inv_rec = invariante_recuperacao(S_rec)
+    prop_rec = recuperacao(S_rec, limite_rec)
+    resultados_rec = e_invariante(S_rec, inv_rec, prop_rec)
+    assert all(r["estado"] == "UNSAT" for r in resultados_rec.values())
+    mo.vstack([
+        mo.md(f"### 6.3. Validação do prazo {formatar(limite_rec)}"),
+        apresentar_prova({"Invariante de recuperação": resultados_rec}),
+        mo.md("**As três obrigações são UNSAT no FOTS estendido original.**"),
+    ])
+    return S_rec, limite_rec, inv_rec, prop_rec, resultados_rec
+
+
+@app.cell
+def _(S_rec, SolverReturnedUnknownResultError, bmc, reduzir_tempos, recuperacao,
+      validar_traco_recuperacao, evento, formatar, mo, rotulos):
+    # [LLM] Contraexemplo ao prazo P e interpretação automática.
+    from time import perf_counter as _perf_counter_rec
+
+    P_rec = S_rec["parametros"]["P"]
+    # A fusão temporal da alínea 4 preserva também b e a evolução de w.
+    # O salto cessa_perdas é discreto e nunca é eliminado pela redução.
+    inicio_rec = _perf_counter_rec()
+    try:
+        contraexemplo_rec = bmc(reduzir_tempos(S_rec), recuperacao(S_rec, P_rec), 16)
+        estado_rec = "SAT" if contraexemplo_rec is not None else "UNSAT"
+    except SolverReturnedUnknownResultError:
+        contraexemplo_rec, estado_rec = None, "UNKNOWN"
+    segundos_rec = _perf_counter_rec() - inicio_rec
+
+    if contraexemplo_rec is None:
+        _saida_rec = mo.md(f"**Prazo P: {estado_rec} até 16 transições.**")
+    else:
+        _k, _traco = contraexemplo_rec
+        validar_traco_recuperacao(S_rec, _traco)
+        _i = S_rec["sensor_recuperacao"]
+        _B = _traco[-1]
+        _j = next(j for j, A in enumerate(_traco)
+                  if A["a"] == rotulos["cessa_perdas"])
+        _A = _traco[_j]
+        assert not _A[f"s{_i}"] and _B["b"] and not _B[f"s{_i}"]
+        assert _B["w"] > P_rec and _B["w"] == _B["T"] - _A["T"]
+        _linhas_rec = [
+            "| k | Evento | T | x | y | w | Fase | f₁ / modo |",
+            "|---|---|---:|---:|---:|---:|---|---|",
+        ]
+        for _n, _C in enumerate(_traco):
+            _val = [formatar(_C[v]) for v in ("T", "x", "y", "w")]
+            _fase = "Sem perdas" if _C["b"] else "Normal"
+            _modo = "SINC" if _C[f"s{_i}"] else "DESSINC"
+            _linhas_rec.append("| " + " | ".join([
+                str(_n), evento(_C), *_val, _fase, f"{_C[f'f{_i}']} / {_modo}",
+            ]) + " |")
+        _saida_rec = mo.vstack([
+            mo.md(f"### 6.4. Contraexemplo para P — SAT ({_k} transições)"),
+            mo.md("\n".join(_linhas_rec)),
+            mo.md(
+                f"As perdas cessam em T = {formatar(_A['T'])}, "
+                f"com x = {formatar(_A['x'])}, y = {formatar(_A['y'])}, canal "
+                f"{'TRÂNSITO' if _A['q'] else 'LIVRE'} e sensor {_i} em DESSINC. "
+                f"Em T = {formatar(_B['T'])}, o sensor continua em DESSINC "
+                f"e w = {formatar(_B['w'])} > {formatar(P_rec)}. A espera "
+                "pelo envio e pelo atraso da entrega explica por que P é "
+                "insuficiente. O traço físico e a instrumentação foram "
+                f"validados. Tempo de BMC: {segundos_rec:.3f} s."
+            ),
+        ])
+    _saida_rec
+    return contraexemplo_rec, estado_rec, segundos_rec
 
 
 if __name__ == "__main__":
